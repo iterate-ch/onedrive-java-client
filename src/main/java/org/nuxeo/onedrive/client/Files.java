@@ -144,9 +144,26 @@ public final class Files {
     }
 
     public static UploadSession createUploadSession(DriveItem item) throws IOException {
+        return createUploadSession(item, null);
+    }
+
+    /**
+     * @param item           Target item
+     * @param fileSystemInfo Optional file system timestamps to set on the uploaded item or null
+     * @see <a href="https://learn.microsoft.com/en-us/graph/api/resources/driveitemuploadableproperties">driveItemUploadableProperties</a>
+     */
+    public static UploadSession createUploadSession(DriveItem item, FileSystemInfo fileSystemInfo) throws IOException {
         final URL url = getUploadSessionUrl(item);
-        OneDriveJsonRequest request = new OneDriveJsonRequest(url, "POST");
-        try (OneDriveJsonResponse jsonResponse = request.sendRequest(item.getApi().getExecutor(), new NullInputStream(0L))) {
+        if (null == fileSystemInfo) {
+            final OneDriveJsonRequest request = new OneDriveJsonRequest(url, "POST");
+            try (OneDriveJsonResponse jsonResponse = request.sendRequest(item.getApi().getExecutor(), new NullInputStream(0L))) {
+                return new UploadSession(item.getApi(), jsonResponse.getContent());
+            }
+        }
+        final JsonObject properties = new JsonObject();
+        properties.add("fileSystemInfo", fileSystemInfo.toJson());
+        final OneDriveJsonRequest request = new OneDriveJsonRequest(url, "POST", new JsonObject().add("item", properties));
+        try (OneDriveJsonResponse jsonResponse = request.sendRequest(item.getApi().getExecutor())) {
             return new UploadSession(item.getApi(), jsonResponse.getContent());
         }
     }
