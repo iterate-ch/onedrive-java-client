@@ -48,7 +48,12 @@ public class UploadSession extends OneDriveJsonObject {
     }
 
     public UploadSession getUploadStatus() throws IOException {
-        OneDriveJsonRequest request = new OneDriveJsonRequest(getUploadUrl(), "GET");
+        OneDriveJsonRequest request = new OneDriveJsonRequest(getUploadUrl(), "GET") {
+            @Override
+            protected void addAuthorizationHeader(final RequestExecutor executor, final Set<RequestHeader> headers) {
+                // GET requests for upload session status are pre-authenticated and cannot have an Authorization header
+            }
+        };
         OneDriveJsonResponse response = request.sendRequest(api.getExecutor());
         JsonObject jsonObject = response.getContent();
         response.close();
