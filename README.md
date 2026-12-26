@@ -1,135 +1,240 @@
-# Java Client Library for OneDrive & OneDrive for Business REST APIs
+# Java Client Library for OneDrive, OneDrive for Business & SharePoint
 
-The OneDrive & OneDrive for Business Java Client is a Java client library for REST API. It is designed to work with both OneDrive & OneDrive for Business and to have light dependencies.
+A lightweight Java client library for the [Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/resources/onedrive) files API and the OneDrive and OneDrive for Business REST APIs.
 
 [![Build](https://github.com/iterate-ch/onedrive-java-client/actions/workflows/build.yml/badge.svg)](https://github.com/iterate-ch/onedrive-java-client/actions/workflows/build.yml)
 
-## Building
+## Requirements
 
-`mvn clean install`
+- Java 8 or later to use the library
+- Java 9 or later and Maven to build it and run the tests (CI uses Java 17)
+
+## Installation
+
+Releases are published to a Maven repository on S3, not to Maven Central. Add the repository and the dependency to your `pom.xml`:
+
+```xml
+<repositories>
+  <repository>
+    <id>maven.cyberduck.io-release</id>
+    <url>https://s3-eu-west-1.amazonaws.com/repo.maven.cyberduck.io/releases/</url>
+  </repository>
+</repositories>
+
+<dependencies>
+  <dependency>
+    <groupId>ch.iterate.onedrive</groupId>
+    <artifactId>onedrive-java-client</artifactId>
+    <version>3.3.3</version>
+  </dependency>
+</dependencies>
+```
+
+Snapshots of the `develop` branch are available from `https://s3-eu-west-1.amazonaws.com/repo.maven.cyberduck.io/snapshots/`.
 
 ## Getting Started
 
-### Maven
+### Connecting
 
-To import the client as maven dependency, declare it as follow for latest release :
-
-```xml
-<dependency>
-  <groupId>org.nuxeo.onedrive</groupId>
-  <artifactId>onedrive-java-client</artifactId>
-  <version>1.0</version>
-</dependency>
-```
-
-If you want to use the on development version, declare :
-
-```xml
-<dependency>
-  <groupId>org.nuxeo.onedrive</groupId>
-  <artifactId>onedrive-java-client</artifactId>
-  <version>1.1-SNAPSHOT</version>
-</dependency>
-```
-
-Artifact is available in nuxeo repositories :
-- `http://maven.nuxeo.org/nexus/content/groups/public`
-- `http://maven.nuxeo.org/nexus/content/groups/public-snapshot`
-
-### OneDrive
-
-To use the client with OneDrive you first need to create a `OneDriveBasicApi` to use it after with items of client :
- 
-```java
-OneDriveAPI api = new OneDriveBasicAPI("YOUR_ACCESS_TOKEN");
-```
- 
-### OneDrive for Business
-
-To use the client with OneDrive for Business you need to create a `OneDriveBusinessAPI` to use it after with items of client :
+Requests are sent through a `RequestExecutor`. The included `JavaNetRequestExecutor` uses `HttpURLConnection` and takes an OAuth access token, which you have to obtain yourself:
 
 ```java
-OneDriveAPI api = new OneDriveBusinessAPI("YOUR_RESOURCE_URL", "YOUR_ACCESS_TOKEN");
-```
- 
-`YOUR_RESOURCE_URL` corresponds to your sharepoint resource url provided by microsoft, for example : `https://nuxeofr-my.sharepoint.com`.
-
-### First calls
-
-Now you have your `api` object you can request the APIs, for example to get the root folder run :
-
-```java
-OneDriveFolder root = OneDriveFolder.getRoot(api);
+RequestExecutor executor = new JavaNetRequestExecutor("YOUR_ACCESS_TOKEN");
 ```
 
-Or just get a folder or file item :
+Implement `RequestExecutor` to use another HTTP client or to refresh tokens.
+
+#### Microsoft Graph
+
+Extend `OneDriveGraphAPI` to supply the executor. Pass `null` for the signed-in user:
 
 ```java
-OneDriveFolder folder = new OneDriveFolder(api, "FOLDER_ID");
-OneDriveFile file = new OneDriveFile(api, "FILE_ID");
+OneDriveAPI api = new OneDriveGraphAPI(null) {
+    @Override
+    public RequestExecutor getExecutor() {
+        return executor;
+    }
+};
 ```
 
-Then retrieve the metadata :
+Paths are resolved relative to `/me` by default. To access sites or other users, override `getBaseURL()` as shown in [SharePoint sites](#sharepoint-sites).
+
+#### OneDrive
 
 ```java
-OneDriveFolder.Metadata folderMetadata = folder.getMetadata();
-OneDriveFile.Metadata fileMetadata = item.getMetadata();
+OneDriveAPI api = new OneDriveBasicAPI(executor);
+```
+
+#### OneDrive for Business
+
+Pass your SharePoint resource URL, including the trailing slash:
+
+```java
+OneDriveAPI api = new OneDriveBusinessAPI(executor, "https://example-my.sharepoint.com/");
+```
+
+### Drives and items
+
+Files and folders are both represented by `DriveItem`. Creating one does not send a request:
+
+```java
+Drive drive = new Drive(api);                                  // Default drive
+DriveItem root = drive.getRoot();
+DriveItem byId = new DriveItem(drive, "ITEM_ID");
+DriveItem byPath = new DriveItem(root, "Documents/report.txt"); // Relative to parent
+```
+
+Retrieve the metadata, optionally with a query to select or expand properties:
+
+```java
+DriveItem.Metadata metadata = byPath.getMetadata(null);
+String name = metadata.getName();
+Long size = metadata.getSize();
 ```
 
 ## Features
 
-- Iterate over folder children, to get all temporary download urls for example :
+The operations on items are static methods in `Files`.
+
+### List a folder
+
 ```java
-public List<String> getChildrenDownloadUrls(OneDriveFolder folder) {
-    List<String> urls = new ArrayList<>();
-    for (OneDriveItem.Metadata metadata : folder) {
-        if (metadata.isFile()) {
-            urls.add(metadata.asFile().getDownloadUrl());
-        } else if (metadata.isFolder()) {
-            urls.addAll(getChildrenDownloadUrls(metadata.asFolder().getResource()));
-        }
-    }
-    return urls;
+Iterator<DriveItem.Metadata> children = Files.getFiles(root, new ODataQuery().top(100));
+while (children.hasNext()) {
+    DriveItem.Metadata child = children.next();
+    System.out.println((child.isFolder() ? "Folder " : "File ") + child.getName());
 }
 ```
 
-- Download content of file :
+Further pages are fetched as you iterate. Use `Files.search(root, "report")` to search instead.
+
+### Download
+
 ```java
-InputStream stream = file.download();
+try (InputStream content = Files.download(byPath)) {
+    // Read content
+}
+InputStream firstKilobyte = Files.download(byPath, "0-1023");
 ```
 
-- Get ThumbnailSet :
+### Create and delete
+
 ```java
-Iterable<OneDriveThumbnailSet.Metadata> folderThumbnail = folder.getThumbnailSets();
-OneDriveThumbnailSet.Metadata fileThumbnail = file.getThumbnailSet();
-String smallUrl = fileThumbnail.getSmall().getUrl(); // Get the small thumbnail url
-InputStream smallStream = fileThumbnail.getSmall().getResource().download(); // Download the content of small thumbnail
+DriveItem.Metadata folder = Files.createFolder(root, "New folder");
+DriveItem.Metadata file = Files.createFile(root, "empty.txt", "text/plain"); // Creates an empty file
+Files.delete(byId);
 ```
-You can also request thumbnail this way :
+
+### Upload
+
+Upload content with an upload session. The file system info is optional:
+
 ```java
-OneDriveThumbnail thumbnail = new OneDriveThumbnail(api, "FILE_ID", OneDriveThumbnailSize.SMALL);
-String smallUrl = thumbnail.getMetadata().getUrl();
-InputStream smallStream = thumbnail.download();
+byte[] content = "Hello".getBytes(StandardCharsets.UTF_8);
+
+FileSystemInfo info = new FileSystemInfo();
+info.setLastModifiedDateTime(OffsetDateTime.now(ZoneOffset.UTC));
+
+UploadSession session = Files.createUploadSession(new DriveItem(root, "hello.txt"), info);
+OneDriveJsonObject result = session.uploadFragment(
+        String.format("0-%d/%d", content.length - 1, content.length), content);
 ```
-Or while getting metadata with `expand` parameter :
+
+For larger files, call `uploadFragment` for each fragment in order. All fragments except the last must be a [multiple of 320 KiB](https://learn.microsoft.com/en-us/graph/api/driveitem-createuploadsession). The result is an `UploadSession` while more fragments are expected and a `DriveItem.Metadata` once the upload is complete.
+
+### Copy
+
+Copying runs on the server. Wait for it to complete with `await`:
+
 ```java
-OneDriveFile.Metadata metadata = file.getMetadata(OneDriveExpand.THUMBNAILS);
-...
-OneDriveThumbnailSet.Metadata fileThumbnail = metadata.getThumbnailSet();
+CopyOperation copy = new CopyOperation();
+copy.rename("copy.txt");
+copy.copy(root); // Target folder
+Files.copy(byPath, copy).await(status -> System.out.println(status.getPercentage()));
 ```
-- Get email of current user :
-```String email = OneDriveEmailAccount.getCurrentUserEmailAccount(api);```
+
+### Rename and move
+
+```java
+PatchOperation patch = new PatchOperation();
+patch.rename("renamed.txt");
+patch.move(root); // Target folder
+Files.patch(byPath, patch);
+```
+
+This sends a `PATCH` request, which `HttpURLConnection` does not support. Use your own `RequestExecutor` instead of `JavaNetRequestExecutor`.
+
+### Versions
+
+```java
+for (DriveItemVersion version : Files.versions(byPath)) {
+    System.out.println(version.getId() + " " + version.getLastModifiedDateTime());
+}
+InputStream previous = Files.downloadVersion(byPath, "VERSION_ID");
+Files.restore(byPath, "VERSION_ID");
+```
+
+### Sharing links
+
+```java
+Permission permission = Files.createSharedLink(byPath, OneDriveSharingLink.Type.VIEW);
+String url = permission.getLink().getWebUrl();
+```
+
+### Thumbnails
+
+```java
+OneDriveThumbnail thumbnail = new OneDriveThumbnail(api, "ITEM_ID", OneDriveThumbnailSize.SMALL);
+String thumbnailUrl = thumbnail.getMetadata().getUrl();
+InputStream image = thumbnail.download();
+```
+
+### Current user
+
+```java
+String email = OneDriveEmailAccount.getCurrentUserEmailAccount(api);
+```
+
+### SharePoint sites
+
+Sites are not relative to a user, so use the root of Microsoft Graph as the base URL:
+
+```java
+OneDriveAPI graph = new OneDriveGraphAPI(null) {
+    @Override
+    public RequestExecutor getExecutor() {
+        return executor;
+    }
+
+    @Override
+    public String getBaseURL() {
+        return "https://graph.microsoft.com/v1.0";
+    }
+};
+
+Site site = Site.byPath(Site.byHostname(graph, "example.sharepoint.com"), "/sites/marketing");
+Iterator<Drive.Metadata> libraries = Drives.getDrives(site);
+
+// The drive of the signed-in user has to be addressed explicitly with this base URL
+Drive myDrive = new Drive(User.getCurrent(graph));
+```
+
+### Error handling
+
+Failed requests throw `OneDriveAPIException`, an `IOException` with the HTTP status available from `getResponseCode()`. Iterators throw the unchecked `OneDriveRuntimeException`, with the `OneDriveAPIException` as its cause.
 
 ## Limitations
 
-Currently the OneDrive Java Client doesn't provide OAuth support to obtain or refresh an access token. You might obtain one before using the client.
+The library does not obtain or refresh OAuth access tokens.
 
-# Licensing
- 
+## Building
+
+```bash
+mvn clean install
+```
+
+## License
+
 [Apache License, Version 2.0](http://www.apache.org/licenses/LICENSE-2.0.html)
- 
-# About Nuxeo
- 
-Nuxeo dramatically improves how content-based applications are built, managed and deployed, making customers more agile, innovative and successful. Nuxeo provides a next generation, enterprise ready platform for building traditional and cutting-edge content oriented applications. Combining a powerful application development environment with
-SaaS-based tools and a modular architecture, the Nuxeo Platform and Products provide clear business value to some of the most recognizable brands including Verizon, Electronic Arts, Sharp, FICO, the U.S. Navy, and Boeing. Nuxeo is headquartered in New York and Paris.
-More information is available at [www.nuxeo.com](http://www.nuxeo.com).
+
+Originally developed by [Nuxeo](https://www.nuxeo.com), now maintained by [iterate GmbH](https://github.com/iterate-ch).
